@@ -16,14 +16,70 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  vi.unstubAllGlobals()
 })
 
 describe('main app flows', () => {
+  it('preserves legacy looks, saves custom categories and filters reclassified looks after reload', async () => {
+    const legacy = { id: 'old-look', title: '기존 사진', imageKey: 'old-image', garments: [], createdAt: '2026-11-27' }
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ closet: [], references: [legacy] }))
+    const user = userEvent.setup()
+    const view = render(<App />)
+    await user.click(screen.getByRole('button', { name: '참고 이미지 추가' }))
+    expect(screen.getByRole('heading', { name: '기존 사진' })).toBeTruthy()
+    await user.type(screen.getByLabelText('새 카테고리'), '여행룩')
+    await user.click(screen.getByRole('button', { name: '카테고리 추가' }))
+    await user.selectOptions(screen.getByLabelText('기존 사진 카테고리 변경'), '여행룩')
+    await user.click(screen.getByRole('button', { name: '출근룩' }))
+    expect(screen.queryByRole('heading', { name: '기존 사진' })).toBeNull()
+    await user.click(screen.getByRole('button', { name: '여행룩' }))
+    expect(screen.getByRole('heading', { name: '기존 사진' })).toBeTruthy()
+    view.unmount()
+    render(<App />)
+    await user.click(screen.getByRole('button', { name: '참고 이미지 추가' }))
+    expect((screen.getByLabelText('기존 사진 카테고리 변경') as HTMLSelectElement).value).toBe('여행룩')
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!).lookCategories).toEqual(['여행룩'])
+  })
+
+  it('pastes a screenshot and persists its selected category and image', async () => {
+    const user = userEvent.setup()
+    render(<App />)
+    await user.click(screen.getByRole('button', { name: '참고 이미지 추가' }))
+    await user.selectOptions(screen.getByLabelText('코디 카테고리'), '데이트룩')
+    const file = new File(['screenshot'], 'capture.png', { type: 'image/png' })
+    fireEvent.paste(window, { clipboardData: { items: [{ kind: 'file', type: file.type, getAsFile: () => file }], files: [file] } })
+    expect(await screen.findByAltText('업로드할 참고 코디 미리보기')).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: '참고 코디 저장' }))
+    expect(await screen.findByRole('heading', { name: '데이트룩' })).toBeTruthy()
+    const stored = JSON.parse(localStorage.getItem(STORAGE_KEY)!)
+    expect(stored.references[0].category).toBe('데이트룩')
+    expect(await loadReferenceImage(stored.references[0].imageKey)).toBeTruthy()
+  })
+
+  it('leaves text pasting alone and validates pasted image types', async () => {
+    const user = userEvent.setup()
+    render(<App />)
+    const file = new File(['gif'], 'capture.gif', { type: 'image/gif' })
+    const clipboardData = { items: [{ kind: 'file', type: file.type, getAsFile: () => file }], files: [file] }
+    expect(fireEvent.paste(window, { clipboardData })).toBe(true)
+    await user.click(screen.getByRole('button', { name: '참고 이미지 추가' }))
+    const title = screen.getByLabelText('새 카테고리')
+    await user.click(title)
+    await user.paste('붙여넣은 제목')
+    expect((title as HTMLInputElement).value).toBe('붙여넣은 제목')
+    fireEvent.paste(window, { clipboardData })
+    expect(await screen.findByText('PNG, JPG, WEBP 이미지 파일만 업로드할 수 있어요.')).toBeTruthy()
+    expect(screen.queryByAltText('업로드할 참고 코디 미리보기')).toBeNull()
+  })
+
   it('starts with an empty closet and offers the sample wardrobe as an explicit action', () => {
     render(<App />)
     expect(screen.getByRole('heading', { name: '오늘 뭐 입지?' })).toBeTruthy()
     expect(screen.getByRole('button', { name: /내 옷장 0/ })).toBeTruthy()
     expect(screen.getByRole('button', { name: '샘플 옷장으로 체험하기' })).toBeTruthy()
+    expect(document.querySelector('input[type="time"]')).toBeNull()
+    expect(document.querySelector('input[type="date"]')).toBeNull()
+    expect(screen.getByText('지역 및 목적 변경')).toBeTruthy()
   })
 
   it('adds the demo wardrobe without overwriting existing user items', async () => {
@@ -33,7 +89,7 @@ describe('main app flows', () => {
     render(<App />)
     await user.click(screen.getByRole('button', { name: /내 옷장 1/ }))
     await user.click(screen.getByRole('button', { name: '샘플 옷장으로 체험하기' }))
-    await waitFor(() => expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!).closet).toHaveLength(19))
+    await waitFor(() => expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!).closet).toHaveLength(38))
     const stored = JSON.parse(localStorage.getItem(STORAGE_KEY)!)
     expect(stored.closet[0]).toEqual(existing)
     expect(stored.closet.some((item: { id: string }) => item.id === 'demo-sample-shirt')).toBe(true)
@@ -44,7 +100,7 @@ describe('main app flows', () => {
     render(<App />)
     await user.click(screen.getByRole('button', { name: /내 옷장 관리/ }))
     await user.click(screen.getByRole('button', { name: '옷 추가하기' }))
-    expect(document.querySelectorAll('.catalog-art .product-sprite')).toHaveLength(18)
+    expect(document.querySelectorAll('.catalog-art .product-sprite')).toHaveLength(37)
     const shirt = screen.getByRole('button', { name: /코튼 셔츠.*상의.*화이트/ })
     expect(shirt.getAttribute('aria-pressed')).toBe('false')
     await user.click(shirt)
@@ -81,11 +137,11 @@ describe('main app flows', () => {
     const file = new File(['image fixture'], 'street-look.webp', { type: 'image/webp' })
     const upload = document.querySelector<HTMLInputElement>('input[type="file"]')!
     await user.upload(upload, file)
-    await user.clear(screen.getByLabelText('코디 이름 (선택)'))
-    await user.type(screen.getByLabelText('코디 이름 (선택)'), '퇴근길 코디')
+    await user.type(screen.getByLabelText('새 카테고리'), '퇴근룩')
+    await user.click(screen.getByRole('button', { name: '카테고리 추가' }))
     await user.click(screen.getByRole('button', { name: '구성 항목 추가' }))
     await user.click(screen.getByRole('button', { name: '참고 코디 저장' }))
-    expect(await screen.findByRole('heading', { name: '퇴근길 코디' })).toBeTruthy()
+    expect(await screen.findByRole('heading', { name: '퇴근룩' })).toBeTruthy()
     expect(screen.getByText(/같은 색 계열|같은 카테고리|같은 스타일/)).toBeTruthy()
     const stored = JSON.parse(localStorage.getItem(STORAGE_KEY)!)
     expect(stored.references).toHaveLength(1)
@@ -114,19 +170,19 @@ describe('main app flows', () => {
       ok: true,
       json: async () => ({
         current: { time: `${date}T10:30`, temperature_2m: 0.3 },
-        daily: { time: [date], temperature_2m_max: [1.4], temperature_2m_min: [-3.1] },
+        daily: { time: [date], temperature_2m_max: [1.4], temperature_2m_min: [-3.1], rain_sum: [0], showers_sum: [0], snowfall_sum: [1.5] },
         hourly: { time: [`${date}T10:00`], precipitation_probability: [0] },
       }),
     })
     vi.stubGlobal('fetch', fetchMock)
     render(<App />)
     await waitFor(() => expect(fetchMock).toHaveBeenCalled())
-    const summary = await screen.findByText('0.3°')
-    expect(summary).toBeTruthy()
-    expect(screen.getByText(/서울 · .* · 현재 시각 기준/)).toBeTruthy()
-    expect(screen.getByText(/최저 -3.1° \/ 최고 1.4°/)).toBeTruthy()
-    expect(screen.getByText(/현재 시간대\(10시\) 강수확률 0%/)).toBeTruthy()
-    expect(screen.getByText('날씨 출처 · Open-Meteo')).toBeTruthy()
+    await waitFor(() => expect(document.querySelector('.weather-card-reading > strong')?.textContent).toBe('0.3°'))
+    expect(document.querySelector('.weather-card-place strong')?.textContent).toBe('서울')
+    expect(document.querySelector('.weather-card-details')?.textContent).toContain('-3.1°')
+    expect(document.querySelector('.weather-card-details')?.textContent).toContain('1.4°')
+    expect(document.querySelector('.weather-rain-row')?.textContent).toBe('오늘 눈 예보 있어요')
+    expect(screen.getByText('Open-Meteo')).toBeTruthy()
 
     fireEvent.click(document.querySelector('.outing-settings summary')!)
     await user.selectOptions(screen.getByRole('combobox', { name: /외출 지역/ }), '부산')
@@ -134,7 +190,7 @@ describe('main app flows', () => {
     const secondUrl = new URL(String(fetchMock.mock.calls[1][0]))
     expect(secondUrl.searchParams.get('latitude')).toBe('35.1796')
     expect(secondUrl.searchParams.get('longitude')).toBe('129.0756')
-    expect(await screen.findByText(/부산 · .* · 현재 시각 기준/)).toBeTruthy()
+    await waitFor(() => expect(document.querySelector('.weather-card-place strong')?.textContent).toBe('부산'))
   })
 
   it('shows a weather-unavailable message instead of substituting zero after an API failure', async () => {

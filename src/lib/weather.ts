@@ -19,7 +19,7 @@ export const domesticCities: City[] = [
 
 type OpenMeteoResponse = {
   current?: { time?: string; temperature_2m?: number }
-  daily?: { time?: string[]; temperature_2m_max?: number[]; temperature_2m_min?: number[] }
+  daily?: { time?: string[]; temperature_2m_max?: number[]; temperature_2m_min?: number[]; rain_sum?: number[]; showers_sum?: number[]; snowfall_sum?: number[]; wind_speed_10m_max?: number[] }
   hourly?: {
     time?: string[]
     temperature_2m?: number[]
@@ -38,6 +38,10 @@ export type TodayWeather = {
   low: number
   precipitationProbability: number
   precipitationTime: string
+  rainExpected: boolean | null
+  snowExpected: boolean | null
+  temperatureTrend: 'warmer' | 'colder' | 'similar' | null
+  windSpeed: number | null
 }
 
 async function requestOpenMeteo(params: URLSearchParams): Promise<OpenMeteoResponse> {
@@ -51,17 +55,20 @@ export async function fetchTodayWeather(latitude: number, longitude: number): Pr
     latitude: String(latitude),
     longitude: String(longitude),
     current: 'temperature_2m',
-    daily: 'temperature_2m_max,temperature_2m_min',
+    daily: 'temperature_2m_max,temperature_2m_min,rain_sum,showers_sum,snowfall_sum,wind_speed_10m_max',
     hourly: 'precipitation_probability',
     forecast_days: '1',
+    past_days: '1',
     timezone: WEATHER_TIMEZONE,
   })
   const data = await requestOpenMeteo(params)
   const time = data.current?.time
   const temperature = data.current?.temperature_2m
-  const date = data.daily?.time?.[0]
-  const high = data.daily?.temperature_2m_max?.[0]
-  const low = data.daily?.temperature_2m_min?.[0]
+  const dates = data.daily?.time
+  const date = dates?.[1] ?? dates?.[0]
+  const todayIndex = dates?.length === 2 ? 1 : 0
+  const high = data.daily?.temperature_2m_max?.[todayIndex]
+  const low = data.daily?.temperature_2m_min?.[todayIndex]
   const hourlyTimes = data.hourly?.time
   const probabilities = data.hourly?.precipitation_probability
   if (!time || !date || !Number.isFinite(temperature) || !Number.isFinite(high) || !Number.isFinite(low) || !hourlyTimes || !probabilities) {
@@ -80,7 +87,33 @@ export async function fetchTodayWeather(latitude: number, longitude: number): Pr
     low: low!,
     precipitationProbability: probability!,
     precipitationTime: currentHour.slice(11, 16),
+    rainExpected: Number.isFinite(data.daily?.rain_sum?.[todayIndex]) && Number.isFinite(data.daily?.showers_sum?.[todayIndex]) ? data.daily!.rain_sum![todayIndex] + data.daily!.showers_sum![todayIndex] > 0 : null,
+    snowExpected: Number.isFinite(data.daily?.snowfall_sum?.[todayIndex]) ? data.daily!.snowfall_sum![todayIndex] > 0 : null,
+    temperatureTrend: (() => { const yesterday = ((data.daily?.temperature_2m_max?.[0] ?? NaN) + (data.daily?.temperature_2m_min?.[0] ?? NaN)) / 2; const today = ((high ?? NaN) + (low ?? NaN)) / 2; if (!Number.isFinite(yesterday) || !Number.isFinite(today)) return null; return today - yesterday >= 1 ? 'warmer' : today - yesterday <= -1 ? 'colder' : 'similar' })(),
+    windSpeed: Number.isFinite(data.daily?.wind_speed_10m_max?.[todayIndex]) ? data.daily!.wind_speed_10m_max![todayIndex] : null,
   }
+}
+
+export function temperatureTrendLabel(trend: TodayWeather['temperatureTrend']): string {
+  if (trend === 'warmer') return '어제보다 따뜻해요'
+  if (trend === 'colder') return '어제보다 추워요'
+  if (trend === 'similar') return '어제와 비슷해요'
+  return '어제와 비교할 수 없어요'
+}
+
+export function windLabel(speed: number | null): string {
+  if (speed === null) return '바람 정보를 확인하지 못했어요'
+  if (speed >= 30) return `바람이 많이 불어요 · 최대 ${Math.round(speed)}km/h`
+  if (speed >= 15) return `바람이 조금 불어요 · 최대 ${Math.round(speed)}km/h`
+  return `바람이 약해요 · 최대 ${Math.round(speed)}km/h`
+}
+
+export function dailyPrecipitationLabel(weather: Pick<TodayWeather, 'rainExpected' | 'snowExpected'>): string {
+  if (weather.rainExpected && weather.snowExpected) return '오늘 비·눈 예보 있어요'
+  if (weather.rainExpected) return weather.snowExpected === null ? '오늘 비 예보 · 눈 예보 확인 불가' : '오늘 비 예보 있어요'
+  if (weather.snowExpected) return weather.rainExpected === null ? '오늘 눈 예보 · 비 예보 확인 불가' : '오늘 눈 예보 있어요'
+  if (weather.rainExpected === null || weather.snowExpected === null) return '오늘 비·눈 예보를 확인하지 못했어요'
+  return '오늘 비·눈 예보 없어요'
 }
 
 export async function fetchHourlyForecast(

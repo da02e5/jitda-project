@@ -1,9 +1,18 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { fetchHourlyForecast, fetchTodayWeather, makeDemoForecast, WEATHER_TIMEZONE } from './weather'
+import { dailyPrecipitationLabel, fetchHourlyForecast, fetchTodayWeather, makeDemoForecast, WEATHER_TIMEZONE } from './weather'
 
 afterEach(() => vi.unstubAllGlobals())
 
 describe('weather data', () => {
+  it.each([
+    [true, false, '오늘 비 예보 있어요'],
+    [false, true, '오늘 눈 예보 있어요'],
+    [true, true, '오늘 비·눈 예보 있어요'],
+    [false, false, '오늘 비·눈 예보 없어요'],
+    [null, null, '오늘 비·눈 예보를 확인하지 못했어요'],
+  ] as const)('distinguishes daily rain %s and snow %s', (rainExpected, snowExpected, expected) => {
+    expect(dailyPrecipitationLabel({ rainExpected, snowExpected })).toBe(expected)
+  })
   it('provides clearly selectable warm, temperature-drop, rain, and warmth-missing scenarios', () => {
     const date = '2026-06-10'
     const warm = makeDemoForecast(date, '따뜻한 날')
@@ -50,7 +59,7 @@ describe('weather data', () => {
       ok: true,
       json: async () => ({
         current: { time: '2026-11-20T09:00', temperature_2m: 0 },
-        daily: { time: ['2026-11-20'], temperature_2m_max: [1], temperature_2m_min: [-3] },
+        daily: { time: ['2026-11-19', '2026-11-20'], temperature_2m_max: [4, 1], temperature_2m_min: [0, -3], rain_sum: [0, 2], showers_sum: [0, 0], snowfall_sum: [0, 0], wind_speed_10m_max: [10, 32] },
         hourly: {
           time: ['2026-11-20T08:00', '2026-11-20T09:00', '2026-11-20T10:00'],
           precipitation_probability: [25, 0, 80],
@@ -60,14 +69,14 @@ describe('weather data', () => {
     vi.stubGlobal('fetch', fetchMock)
     await expect(fetchTodayWeather(37.5665, 126.978)).resolves.toEqual({
       date: '2026-11-20', time: '2026-11-20T09:00', temperature: 0,
-      high: 1, low: -3, precipitationProbability: 0, precipitationTime: '09:00',
+      high: 1, low: -3, precipitationProbability: 0, precipitationTime: '09:00', rainExpected: true, snowExpected: false, temperatureTrend: 'colder', windSpeed: 32,
     })
     const requestUrl = new URL(String(fetchMock.mock.calls[0][0]))
     expect(requestUrl.searchParams.get('latitude')).toBe('37.5665')
     expect(requestUrl.searchParams.get('longitude')).toBe('126.978')
     expect(requestUrl.searchParams.get('timezone')).toBe(WEATHER_TIMEZONE)
     expect(requestUrl.searchParams.get('current')).toBe('temperature_2m')
-    expect(requestUrl.searchParams.get('daily')).toBe('temperature_2m_max,temperature_2m_min')
+    expect(requestUrl.searchParams.get('daily')).toBe('temperature_2m_max,temperature_2m_min,rain_sum,showers_sum,snowfall_sum,wind_speed_10m_max')
   })
 
   it('does not replace missing current or daily weather values with zero', async () => {

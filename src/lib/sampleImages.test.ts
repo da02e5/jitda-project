@@ -2,11 +2,11 @@ import { describe, expect, it } from 'vitest'
 import { getSampleImage, sampleGarmentIds } from './sampleImages'
 
 describe('sample garment images', () => {
-  it('maps all 18 unchanged sample IDs to a distinct product crop or image file', () => {
+  it('maps all 37 sample IDs to a distinct product crop or image file', () => {
     const images = sampleGarmentIds.map((id) => [id, getSampleImage(id)] as const)
-    expect(images).toHaveLength(18)
+    expect(images).toHaveLength(37)
     expect(images.every(([, image]) => Boolean(image?.src))).toBe(true)
-    expect(new Set(images.map(([, image]) => `${image?.src}|${image?.position ?? 'single'}`)).size).toBe(18)
+    expect(new Set(images.map(([, image]) => `${image?.src}|${image?.position ?? 'single'}`)).size).toBe(37)
   })
 
   it('maps the scarf to its scarf cell rather than a top/clothing silhouette', () => {

@@ -2,54 +2,48 @@ import { useEffect, useState } from 'react'
 import {
   ArrowDownToLine, ArrowRight, Check, ChevronDown, CloudDrizzle, CloudSun,
   Compass, MapPin, Plus, RotateCcw, Settings2, Shirt, SlidersHorizontal, Sparkles,
-  Sun, Thermometer, Trash2, X,
+  Sun, Thermometer, Trash2, Wind, X,
 } from 'lucide-react'
 import {
-  matchReferenceGarments, mergeDemoClosetItems, outingRecommendationRules, recommendForOuting, selectOutingForecast,
+  matchReferenceGarments, mergeDemoClosetItems, outingRecommendationRules, recommendForOuting,
   type Category, type ClosetItem, type HourlyForecast, type ReferenceGarment, type WeatherTag, type WarmthLevel,
 } from './lib/recommendation'
-import { domesticCities, fetchHourlyForecast, fetchTodayWeather, makeDemoForecast, type DemoWeatherScenario, type TodayWeather } from './lib/weather'
+import { dailyPrecipitationLabel, domesticCities, fetchHourlyForecast, fetchTodayWeather, makeDemoForecast, temperatureTrendLabel, windLabel, type DemoWeatherScenario, type TodayWeather } from './lib/weather'
 import { deleteReferenceImage, loadReferenceImage, saveReferenceImage } from './lib/imageStore'
 import { getSampleImage, type SampleImage } from './lib/sampleImages'
+import { additionalCatalogItems } from './lib/additionalCatalog'
+import type { User } from '@supabase/supabase-js'
+import { cloud, setImageOwner } from './lib/cloud'
+import { useCloudSync } from './lib/useCloudSync'
+import { applyChanges, changes, emptyDocument } from './lib/syncMerge'
+import { loadLocalReferenceImage } from './lib/imageStore'
+import { CloudAccount } from './CloudAccount'
 
 type Section = 'today' | 'closet' | 'looks'
-type ReferenceLook = { id: string; title: string; imageKey: string; garments: ReferenceGarment[]; createdAt: string }
+type ReferenceLook = { id: string; title: string; category?: string; imageKey: string; garments: ReferenceGarment[]; createdAt: string }
 type OutingPreferences = { city: string; date: string; departure: string; returnTime: string; purpose: OutingPurpose }
-type SavedData = { closet: ClosetItem[]; skippedIntro: boolean; demoCloset: boolean; references?: ReferenceLook[]; outing?: OutingPreferences }
+type SavedData = { closet: ClosetItem[]; skippedIntro: boolean; demoCloset: boolean; references?: ReferenceLook[]; lookCategories?: string[]; outing?: OutingPreferences }
 type OutingPurpose = '일상' | '데이트' | '여행' | '야외 활동'
 type WeatherTestMode = '실제 예보' | DemoWeatherScenario
 type OutingResult = { hourly: HourlyForecast[]; source: 'live' | 'demo'; scenario?: DemoWeatherScenario; locationLabel: string; plan: OutingPreferences }
 
 const STORAGE_KEY = 'my-closet-mvp-v1'
+const defaultLookCategories = ['출근룩', '데이트룩', '어른여자룩']
 const categories: Category[] = ['상의', '하의', '아우터', '신발', '기타']
 const colors = ['블랙', '화이트', '그레이', '베이지', '브라운', '네이비', '블루', '그린', '카키', '레드', '핑크', '옐로우', '퍼플', '오렌지', '기타']
 const styles = ['미니멀', '캐주얼', '클래식', '스트릿', '로맨틱', '스포티', '빈티지', '베이직']
 const weatherModes: WeatherTestMode[] = ['실제 예보', '따뜻한 날', '귀가 때 기온 하락', '비 예보', '보온 정보 부족', '적합한 옷 없음', 'API 조회 실패']
 
 function localDateString(date: Date): string {
-  const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000)
-  return local.toISOString().slice(0, 10)
+  const parts = new Intl.DateTimeFormat('en', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(date)
+  return ['year', 'month', 'day'].map((type) => parts.find((part) => part.type === type)!.value).join('-')
 }
 
-function maxForecastDate(): string {
-  const date = new Date()
-  date.setDate(date.getDate() + 14)
-  return localDateString(date)
-}
 
-function defaultDepartureTime(): string {
-  const now = new Date()
-  const nextHour = Math.min(23, now.getHours() + 1)
-  return `${String(nextHour).padStart(2, '0')}:00`
-}
 
-function addCalendarDays(date: string, days: number): string {
-  const value = new Date(`${date}T12:00:00`)
-  value.setDate(value.getDate() + days)
-  return localDateString(value)
-}
 
 const sampleItems: ClosetItem[] = [
+  ...additionalCatalogItems,
   { id: 'sample-shirt', name: '코튼 셔츠', category: '상의', color: '화이트', style: '미니멀', warmth: '얇음', weatherTags: [] },
   { id: 'sample-stripe', name: '스트라이프 티셔츠', category: '상의', color: '네이비', style: '캐주얼', warmth: '얇음', weatherTags: [] },
   { id: 'sample-knit', name: '크림 니트', category: '상의', color: '베이지', style: '클래식', warmth: '보통', weatherTags: ['보온'] },
@@ -79,9 +73,9 @@ const previousCatalogImageUrls = new Set([
   'https://images.unsplash.com/photo-1542291026-7eec264c27ff?auto=format&fit=crop&w=640&q=80',
 ])
 
-function readSaved(): SavedData {
+function readSaved(storageKey = STORAGE_KEY): SavedData {
   try {
-    const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? 'null') as Partial<SavedData> | null
+    const parsed = JSON.parse(localStorage.getItem(storageKey) ?? 'null') as Partial<SavedData> | null
     if (parsed && Array.isArray(parsed.closet)) return {
       ...parsed,
       closet: parsed.closet,
@@ -90,7 +84,7 @@ function readSaved(): SavedData {
       references: Array.isArray(parsed.references) ? parsed.references : [],
     }
   } catch {
-    localStorage.removeItem(STORAGE_KEY)
+    localStorage.removeItem(storageKey)
   }
   return { closet: [], skippedIntro: false, demoCloset: false, references: [] }
 }
@@ -148,19 +142,18 @@ function ItemArt({ category, color, compact = false, photoUrl, sprite, itemLabel
   )
 }
 
-function App() {
-  const [saved, setSaved] = useState<SavedData>(readSaved)
+function App({ user }: { user?: User }) {
+  const storageKey = user ? 'jitda-account:' + user.id : STORAGE_KEY
+  const [saved, setSaved] = useState<SavedData>(() => readSaved(storageKey))
+  const sync = useCloudSync(user?.id, saved, setSaved)
+  const [preferencesReady, setPreferencesReady] = useState(!user)
   const [section, setSection] = useState<Section>('today')
   const [categoryFilter, setCategoryFilter] = useState<Category | '전체'>('전체')
   const [showAdd, setShowAdd] = useState(false)
   const [showSettings, setShowSettings] = useState(false)
-  const [outDate, setOutDate] = useState(() => {
-    const today = localDateString(new Date())
-    const stored = saved.outing?.date
-    return stored && stored >= today && stored <= maxForecastDate() ? stored : today
-  })
-  const [departure, setDeparture] = useState(() => saved.outing?.departure || defaultDepartureTime())
-  const [returnTime, setReturnTime] = useState(() => saved.outing?.returnTime || '20:00')
+  const outDate = localDateString(new Date())
+  const departure = '00:00'
+  const returnTime = '23:59'
   const [purpose, setPurpose] = useState<OutingPurpose>(() => saved.outing?.purpose || '일상')
   const [cityName, setCityName] = useState(() => domesticCities.some((city) => city.name === saved.outing?.city) ? saved.outing!.city : '서울')
   const [weatherTestMode, setWeatherTestMode] = useState<WeatherTestMode>('실제 예보')
@@ -180,7 +173,9 @@ function App() {
   const [todayWeather, setTodayWeather] = useState<TodayWeather | null>(null)
   const [todayWeatherCity, setTodayWeatherCity] = useState('')
   const [todayWeatherError, setTodayWeatherError] = useState(false)
-  const [referenceTitle, setReferenceTitle] = useState('')
+  const [referenceCategory, setReferenceCategory] = useState('출근룩')
+  const [newLookCategory, setNewLookCategory] = useState('')
+  const [lookFilter, setLookFilter] = useState<string | null>(null)
   const [referenceFile, setReferenceFile] = useState<File | null>(null)
   const [referencePreview, setReferencePreview] = useState('')
   const [referenceGarments, setReferenceGarments] = useState<ReferenceGarment[]>([])
@@ -192,15 +187,25 @@ function App() {
   const [referenceImageUrls, setReferenceImageUrls] = useState<Record<string, string>>({})
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(saved))
-  }, [saved])
+    localStorage.setItem(storageKey, JSON.stringify(saved))
+  }, [saved, storageKey])
 
   useEffect(() => {
+    if (!user || !sync.ready) return
+    if (saved.outing) {
+      setCityName(saved.outing.city)
+      setPurpose(saved.outing.purpose)
+    }
+    setPreferencesReady(true)
+  }, [user, sync.ready, saved.outing])
+
+  useEffect(() => {
+    if (!preferencesReady) return
     setSaved((current) => ({
       ...current,
       outing: { city: cityName, date: outDate, departure, returnTime, purpose },
     }))
-  }, [cityName, outDate, departure, returnTime, purpose])
+  }, [cityName, outDate, departure, returnTime, purpose, preferencesReady])
 
   useEffect(() => {
     let cancelled = false
@@ -255,6 +260,32 @@ function App() {
 
   const filteredCloset = saved.closet.filter((item) => categoryFilter === '전체' || item.category === categoryFilter)
 
+  useEffect(() => {
+    if (section !== 'looks' || showSettings || referenceBusy) return
+    function pasteImage(event: ClipboardEvent) {
+      const clipboard = event.clipboardData
+      if (!clipboard) return
+      const imageItem = Array.from(clipboard.items).find((item) => item.kind === 'file' && item.type.startsWith('image/'))
+      const file = imageItem?.getAsFile() ?? Array.from(clipboard.files).find((entry) => entry.type.startsWith('image/'))
+      if (!file) return
+      event.preventDefault()
+      handleReferenceFile(file)
+    }
+    window.addEventListener('paste', pasteImage)
+    return () => window.removeEventListener('paste', pasteImage)
+  }, [section, showSettings, referenceBusy])
+
+  const lookCategories = [...new Set([...defaultLookCategories, ...(saved.lookCategories ?? []), ...(saved.references ?? []).map((look) => look.category).filter((value): value is string => Boolean(value))])]
+  const visibleReferences = (saved.references ?? []).filter((look) => lookFilter === null || (look.category || '미분류') === lookFilter)
+
+  function addLookCategory() {
+    const name = newLookCategory.trim().replace(/\s+/g, ' ')
+    if (!name) return
+    setSaved((current) => ({ ...current, lookCategories: [...new Set([...(current.lookCategories ?? []), name])] }))
+    setReferenceCategory(name)
+    setNewLookCategory('')
+  }
+
   function addItem(item: ClosetItem) {
     setSaved((current) => ({ ...current, closet: [...current.closet.filter((entry) => entry.id !== item.id), item], skippedIntro: true }))
   }
@@ -300,7 +331,6 @@ function App() {
       return
     }
     setReferenceFile(file)
-    if (!referenceTitle.trim()) setReferenceTitle(file.name.replace(/\.[^.]+$/, '').slice(0, 50))
   }
 
   function addReferenceGarment() {
@@ -318,7 +348,7 @@ function App() {
       setReferenceError('먼저 참고 코디 이미지를 선택해 주세요.')
       return
     }
-    const id = `reference-${Date.now()}`
+    const id = `reference-${crypto.randomUUID()}`
     const imageKey = id
     setReferenceBusy(true)
     setReferenceError('')
@@ -326,13 +356,13 @@ function App() {
       await saveReferenceImage(imageKey, referenceFile)
       const reference: ReferenceLook = {
         id,
-        title: referenceTitle.trim() || '내 참고 코디',
+        title: referenceCategory,
+        category: referenceCategory,
         imageKey,
         garments: referenceGarments,
         createdAt: new Date().toISOString(),
       }
       setSaved((current) => ({ ...current, references: [...(current.references ?? []), reference] }))
-      setReferenceTitle('')
       setReferenceFile(null)
       setReferenceGarments([])
     } catch (error) {
@@ -350,6 +380,26 @@ function App() {
       return
     }
     setSaved((current) => ({ ...current, references: (current.references ?? []).filter((item) => item.id !== reference.id) }))
+  }
+
+  async function importDeviceData() {
+    const local = readSaved()
+    const refs = []
+    for (const reference of local.references ?? []) {
+      const existing = saved.references?.find((entry) => entry.id === reference.id)
+      if (existing) continue
+      const blob = await loadLocalReferenceImage(reference.imageKey)
+      if (!blob) throw new Error('이 기기의 참고 이미지 일부를 찾지 못했어요. 원래 저장한 브라우저에서 가져와 주세요.')
+      await saveReferenceImage(reference.imageKey, blob)
+      refs.push(reference)
+    }
+    const patch = changes(emptyDocument, {
+      ...local,
+      closet: local.closet.filter((item) => !saved.closet.some((entry) => entry.id === item.id)),
+      references: refs,
+      outing: undefined,
+    })
+    setSaved((current) => applyChanges(current, patch))
   }
 
   function chooseWeather() {
@@ -380,20 +430,7 @@ function App() {
     setOutingError('')
     setFormError('')
     setOutingResult(null)
-    const overnight = returnTime <= departure
-    const returnDate = overnight ? addCalendarDays(outDate, 1) : outDate
-    if (returnDate > maxForecastDate()) {
-      setOutingError('귀가 날짜가 날씨 예보 제공 범위를 벗어나요. 하루 앞당겨 선택해 주세요.')
-      return
-    }
-    if (weatherTestMode === '실제 예보' && outDate === localDateString(new Date())) {
-      const now = new Date()
-      const currentTime = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`
-      if (departure < currentTime) {
-        setOutingError('오늘의 실제 예보는 현재 시각 이후 출발부터 조회할 수 있어요.')
-        return
-      }
-    }
+    const outDate = localDateString(new Date())
     const selectedCity = domesticCities.find((city) => city.name === cityName)
     if (!selectedCity) {
       setOutingError('외출 지역을 선택해 주세요.')
@@ -402,17 +439,10 @@ function App() {
     setOutingBusy(true)
     try {
       const isDemo = weatherTestMode !== '실제 예보'
-      const allHours = isDemo
-        ? makeDemoForecast(outDate, weatherTestMode as DemoWeatherScenario, overnight ? 48 : 24)
-        : await Promise.all([outDate, ...(overnight ? [returnDate] : [])].map((date) =>
-          fetchHourlyForecast(
-            locationOverride?.latitude ?? selectedCity.latitude,
-            locationOverride?.longitude ?? selectedCity.longitude,
-            date,
-          ),
-        )).then((days) => days.flat())
-      const hourly = selectOutingForecast(allHours, departure, returnTime, outDate)
-      if (!hourly.length) throw new Error('선택한 외출 시간의 시간별 예보가 충분하지 않습니다.')
+      const hourly = isDemo
+        ? makeDemoForecast(outDate, weatherTestMode as DemoWeatherScenario)
+        : await fetchHourlyForecast(locationOverride?.latitude ?? selectedCity.latitude, locationOverride?.longitude ?? selectedCity.longitude, outDate)
+      if (!hourly.length) throw new Error('오늘의 시간별 예보가 충분하지 않습니다.')
       setOutingResult({
         hourly,
         source: isDemo ? 'demo' : 'live',
@@ -454,13 +484,11 @@ function App() {
   }
 
   function resetData() {
+    if (user) { window.alert('동기화 중에는 전체 초기화를 지원하지 않아요. 삭제할 옷과 참고 코디를 개별적으로 지워주세요.'); return }
     if (window.confirm('이 브라우저에 저장된 옷장 정보와 설정을 모두 초기화할까요? 되돌릴 수 없습니다.')) {
       void Promise.all((saved.references ?? []).map((reference) => deleteReferenceImage(reference.imageKey).catch(() => undefined)))
       setSaved({ closet: [], skippedIntro: false, demoCloset: false, references: [] })
       setCityName('서울')
-      setOutDate(localDateString(new Date()))
-      setDeparture(defaultDepartureTime())
-      setReturnTime('20:00')
       setPurpose('일상')
       setOutingResult(null)
       setOutingError('')
@@ -487,11 +515,13 @@ function App() {
         <div className="sidebar-bottom">
           <div className="sidebar-note"><Sparkles size={15} /><span>새 옷을 사기보다<br />이미 가진 옷을 더 잘 입기</span></div>
           <button className="settings-link" onClick={() => setShowSettings(true)}><Settings2 size={17} /> 설정</button>
-          <div className="local-note"><span className="green-dot" />이 브라우저에 저장 중</div>
+          <div className="local-note"><span className="green-dot" />{user ? sync.status : '이 브라우저에 저장 중'}</div>
         </div>
       </aside>
 
       <main className="main-area">
+        <CloudAccount user={user} status={sync.status} ready={sync.ready} onRetry={sync.retry} onImport={importDeviceData} />
+        {user && !sync.ready && <div className="sync-loading" role="status">계정의 옷장을 불러오는 중이에요. 연결이 안 되면 동기화 관리에서 다시 시도하거나 로그아웃해 주세요.</div>}
         <header className="topbar">
           <div className="breadcrumb">내 옷장 <span>/</span> {sectionTitle}</div>
           <div className="top-actions">
@@ -501,27 +531,24 @@ function App() {
           </div>
         </header>
 
-        <div className="content-wrap">
+        <div className="content-wrap" inert={user && !sync.ready ? true : undefined}>
           {section === 'today' && <>
             <section className="today-command">
-              <div className="today-command-top"><div><p className="welcome-date">{new Date().toLocaleDateString('ko-KR', { month: 'long', day: 'numeric', weekday: 'long' })} · 안녕하세요</p><h1>오늘 뭐 입지?</h1></div><div className={`today-weather-summary ${todayWeather ? 'has-current-weather' : ''}`} aria-live="polite">{todayWeather ? <><div className="weather-card-top"><div className="weather-card-place"><span className="today-weather-icon"><CloudSun size={20} /></span><div><strong>{todayWeatherCity}</strong><span>{shortKoreanDate(todayWeather.date)} · 현재</span></div></div><span className="weather-source-tag">Open-Meteo</span></div><div className="weather-card-reading"><strong>{todayWeather.temperature.toFixed(1)}<small>°</small></strong><div className="weather-card-details"><span>{shortKoreanTime(todayWeather.time)} 기준</span><span>최저 <b>{todayWeather.low.toFixed(1)}°</b><i>·</i> 최고 <b>{todayWeather.high.toFixed(1)}°</b></span></div></div><div className="weather-rain-row"><CloudDrizzle size={15} /><span>{todayWeather.precipitationTime.slice(0, 2)}시 강수확률</span><strong>{todayWeather.precipitationProbability}%</strong></div></> : todayWeatherError ? <div className="today-weather-unavailable"><strong>{cityName} · 오늘</strong><span>날씨 정보를 불러올 수 없어요</span></div> : <div className="today-weather-loading"><span className="spinner" /><span>{cityName} · 날씨 확인 중</span></div>}</div></div>
-              <div className="today-command-bottom"><p>내 옷과 외출 시간의 날씨를 살펴볼게요.</p><button className="recommend-primary" onClick={() => void submitOuting()} disabled={outingBusy}>{outingBusy ? <><span className="spinner" /> 코디 고르는 중</> : <><Sparkles size={18} /> 오늘의 코디 추천받기 <ArrowRight size={18} /></>}</button></div>
+              <div className="today-command-top"><div><p className="welcome-date">{new Date().toLocaleDateString('ko-KR', { month: 'long', day: 'numeric', weekday: 'long' })} · 안녕하세요</p><h1>오늘 뭐 입지?</h1></div><div className={`today-weather-summary ${todayWeather ? 'has-current-weather' : ''}`} aria-live="polite">{todayWeather ? <><div className="weather-card-top"><div className="weather-card-place"><span className="today-weather-icon"><CloudSun size={20} /></span><div><strong>{todayWeatherCity}</strong><span>{shortKoreanDate(todayWeather.date)} · 현재</span></div></div><span className="weather-source-tag">Open-Meteo</span></div><div className="weather-card-reading"><strong>{todayWeather.temperature.toFixed(1)}<small>°</small></strong><div className="weather-card-details"><span>{shortKoreanTime(todayWeather.time)} 기준</span><span>최저 <b>{todayWeather.low.toFixed(1)}°</b><i>·</i> 최고 <b>{todayWeather.high.toFixed(1)}°</b></span></div></div><div className="weather-rain-row"><CloudDrizzle size={15} /><span>{dailyPrecipitationLabel(todayWeather)}</span></div><div className="weather-rain-row"><Thermometer size={15} /><span>{temperatureTrendLabel(todayWeather.temperatureTrend)}</span></div><div className="weather-rain-row"><Wind size={15} /><span>{windLabel(todayWeather.windSpeed)}</span></div></> : todayWeatherError ? <div className="today-weather-unavailable"><strong>{cityName} · 오늘</strong><span>날씨 정보를 불러올 수 없어요</span></div> : <div className="today-weather-loading"><span className="spinner" /><span>{cityName} · 날씨 확인 중</span></div>}</div></div>
+              <div className="today-command-bottom"><p>내 옷과 오늘 하루의 날씨를 살펴볼게요.</p><button className="recommend-primary" onClick={() => void submitOuting()} disabled={outingBusy}>{outingBusy ? <><span className="spinner" /> 코디 고르는 중</> : <><Sparkles size={18} /> 오늘의 코디 추천받기 <ArrowRight size={18} /></>}</button></div>
               <div className="today-secondary"><button onClick={() => setSection('closet')}><Shirt size={15} /> 내 옷장 관리</button><button onClick={() => setSection('looks')}><Compass size={15} /> 참고 이미지 추가</button></div>
             </section>
 
             {saved.demoCloset && <div className="demo-closet-notice"><Sparkles size={15} /><span>이 옷장에는 체험용 샘플 옷이 포함되어 있어요. 추천 결과에서 샘플과 직접 등록한 옷을 구분합니다.</span><button onClick={saved.closet.some((item) => item.id.startsWith('demo-')) ? clearSampleCloset : () => setSaved((current) => ({ ...current, demoCloset: false }))}>{saved.closet.some((item) => item.id.startsWith('demo-')) ? '샘플 옷 제거' : '안내 닫기'}</button></div>}
 
             <details className="outing-settings" id="outing-planner">
-              <summary><span><MapPin size={15} />{cityName} · {outDate} · {departure}–{returnTime} · {purpose}</span><b>일정 및 지역 변경</b></summary>
+              <summary><span><MapPin size={15} />{cityName} · {purpose}</span><b>지역 및 목적 변경</b></summary>
               <form className="outing-form" onSubmit={submitOuting}>
                 <label className="outing-field destination-field"><span>외출 지역</span><div className="city-control"><MapPin size={16} /><select id="outing-city" value={cityName} onChange={(event) => { setCityName(event.target.value); setLocationOverride(null) }}>{domesticCities.map((city) => <option key={city.name} value={city.name}>{city.name}</option>)}</select></div><button type="button" className="location-button" onClick={() => setLocationConsent((value) => !value)}>{locationOverride ? '현재 위치 사용 중' : '현재 위치 사용 (선택)'}</button></label>
-                <label className="outing-field"><span>외출 날짜</span><input id="outing-date" type="date" value={outDate} min={localDateString(new Date())} max={maxForecastDate()} onChange={(event) => setOutDate(event.target.value)} required /></label>
-                <label className="outing-field"><span>출발</span><input id="outing-departure" type="time" value={departure} onChange={(event) => setDeparture(event.target.value)} required /></label>
-                <label className="outing-field"><span>귀가 예정</span><input id="outing-return" type="time" value={returnTime} onChange={(event) => setReturnTime(event.target.value)} required /></label>
                 <label className="outing-field"><span>외출 목적</span><select value={purpose} onChange={(event) => setPurpose(event.target.value as OutingPurpose)}>{(['일상', '데이트', '여행', '야외 활동'] as OutingPurpose[]).map((option) => <option key={option}>{option}</option>)}</select></label>
               </form>
               {locationConsent && <div className="location-consent"><p>현재 위치 좌표를 날씨 조회에 사용해 외부 날씨 서비스에 전달합니다. 좌표는 저장하지 않으며, 선택한 도시로도 조회할 수 있어요.</p><button type="button" className="button-dark" onClick={allowLocation}>위치 허용</button><button type="button" className="button-text" onClick={() => setLocationConsent(false)}>취소</button></div>}
-              <p className="planner-privacy">귀가 시간이 출발 시간보다 이르면 다음 날 귀가로 계산합니다. 지역과 일정은 이 브라우저에 저장돼요.</p>
+              <p className="planner-privacy">선택한 지역의 오늘 하루 예보로 코디를 추천해요.</p>
             </details>
 
             {outingError && <div className="outing-error" role="status"><CloudDrizzle size={17} /><span>{outingError}</span></div>}
@@ -555,10 +582,11 @@ function App() {
                     <input type="file" accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp" onChange={(event) => handleReferenceFile(event.currentTarget.files?.[0])} />
                     {referencePreview ? <img src={referencePreview} alt="업로드할 참고 코디 미리보기" /> : <span className="upload-placeholder"><Plus size={24} /><b>코디 이미지 선택</b><small>실사 사진이나 패션 일러스트</small></span>}
                   </label>
-                  <p className="storage-hint">이미지 파일은 이 브라우저의 IndexedDB에 저장돼요. 옷장 정보는 기존처럼 localStorage에 저장됩니다.</p>
+                  <p className="storage-hint">캡처한 이미지를 이 화면에서 Ctrl+V (Mac은 ⌘V)로 붙여넣을 수 있어요. 미리보기를 확인하고 ‘참고 코디 저장’을 눌러주세요. 로그인하면 이미지는 내 계정에 비공개로 저장돼요.</p>
                 </div>
                 <div className="reference-entry-column">
-                  <label className="reference-title-field">코디 이름 (선택)<input value={referenceTitle} onChange={(event) => setReferenceTitle(event.target.value)} maxLength={50} placeholder="예: 출근길에 본 코디" /></label>
+                  <label className="reference-title-field">코디 카테고리<select value={referenceCategory} onChange={(event) => setReferenceCategory(event.target.value)}>{lookCategories.map((name) => <option key={name}>{name}</option>)}</select></label>
+                  <div className="look-category-create"><label>새 카테고리<input value={newLookCategory} onChange={(event) => setNewLookCategory(event.target.value)} maxLength={30} placeholder="예: 여행룩, 주말룩" onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); addLookCategory() } }} /></label><button type="button" onClick={addLookCategory} disabled={!newLookCategory.trim()}>카테고리 추가</button></div>
                   <div className="visible-garment-heading"><div><strong>이미지에서 확인한 옷</strong><span>보이는 항목만 입력하세요. 비워둬도 돼요.</span></div></div>
                   <div className="reference-garment-controls">
                     <select aria-label="참고 의류 카테고리" value={pendingGarmentCategory} onChange={(event) => setPendingGarmentCategory(event.target.value as Category)}>{categories.map((category) => <option key={category}>{category}</option>)}</select>
@@ -573,7 +601,8 @@ function App() {
               </div>
             </form>
             <div className="saved-references-heading"><div><p className="eyebrow">나의 참고 이미지</p><h2>이미지와 내 옷 비교</h2></div><span>{(saved.references ?? []).length}개</span></div>
-            {(saved.references ?? []).length > 0 ? <div className="saved-reference-list">{saved.references!.map((reference) => <ReferenceLookCard key={reference.id} reference={reference} closet={saved.closet} imageUrl={referenceImageUrls[reference.id]} onDelete={() => void removeReferenceLook(reference)} />)}</div> : <div className="empty-reference-state"><Compass size={24} /><strong>아직 참고 코디가 없어요</strong><p>좋아하는 이미지가 있으면 업로드해 보세요. 이미지의 옷을 직접 입력한 항목만 옷장과 비교합니다.</p></div>}
+            <div className="look-category-filters" aria-label="저장한 코디 카테고리"><button type="button" className={lookFilter === null ? 'selected' : ''} aria-pressed={lookFilter === null} onClick={() => setLookFilter(null)}>전체</button>{[...lookCategories, ...((saved.references ?? []).some((look) => !look.category) ? ['미분류'] : [])].map((name) => <button type="button" key={name} className={lookFilter === name ? 'selected' : ''} aria-pressed={lookFilter === name} onClick={() => setLookFilter(name)}>{name}</button>)}</div>
+            {visibleReferences.length > 0 ? <div className="saved-reference-list">{visibleReferences.map((reference) => <ReferenceLookCard key={reference.id} reference={reference} closet={saved.closet} imageUrl={referenceImageUrls[reference.id]} categories={lookCategories} onCategoryChange={(category) => setSaved((current) => ({ ...current, references: (current.references ?? []).map((look) => look.id === reference.id ? { ...look, category } : look) }))} onDelete={() => void removeReferenceLook(reference)} />)}</div> : <div className="empty-reference-state"><Compass size={24} /><strong>{lookFilter === null ? '아직 참고 코디가 없어요' : '이 카테고리에는 아직 코디가 없어요'}</strong><p>이미지를 추가하고 카테고리를 골라 저장해 보세요.</p></div>}
           </>}
 
           <footer className="page-footer"><span>내 옷으로 만드는 오늘의 선택</span><button onClick={() => setShowSettings(true)}>저장 및 개인정보 안내</button></footer>
@@ -586,7 +615,7 @@ function App() {
         <details className="custom-add"><summary><span>목록에 없는 옷 직접 등록</span><ArrowDownToLine size={16} /></summary><form onSubmit={submitCustomItem}><label>옷 이름<input value={customName} onChange={(event) => setCustomName(event.target.value)} placeholder="예: 내가 자주 입는 셔츠" /></label><div className="form-grid"><label>카테고리<select value={customCategory} onChange={(event) => setCustomCategory(event.target.value as Category)}>{categories.map((category) => <option key={category}>{category}</option>)}</select></label><label>색상<select value={customColor} onChange={(event) => setCustomColor(event.target.value)}>{colors.map((color) => <option key={color}>{color}</option>)}</select></label><label>스타일<select value={customStyle} onChange={(event) => setCustomStyle(event.target.value)}>{styles.map((style) => <option key={style}>{style}</option>)}</select></label><label>보온 정도<select value={customWarmth} onChange={(event) => setCustomWarmth(event.target.value as WarmthLevel)}>{(['얇음', '보통', '따뜻함', '미설정'] as WarmthLevel[]).map((level) => <option key={level}>{level}</option>)}</select></label>{customCategory === '기타' && <label>직접 지정<input value={customDetail} onChange={(event) => setCustomDetail(event.target.value)} placeholder="예: 목도리, 장갑" /></label>}</div><p className="warmth-hint">보온 정도를 입력하지 않으면 날씨 적합성을 추측하지 않아요.</p><div className="weather-tag-select"><span>방한·방수 정보 (선택)</span>{(['방한', '보온', '방수', '우산'] as WeatherTag[]).map((tag) => <label key={tag} className="check-label"><input type="checkbox" checked={customWeather.includes(tag)} onChange={() => setCustomWeather((current) => current.includes(tag) ? current.filter((entry) => entry !== tag) : [...current, tag])} />{tag}</label>)}</div>{formError && <p className="form-error">{formError}</p>}<button type="submit" className="button-dark">옷장에 등록</button></form></details>
          <div className="modal-bottom"><span><strong>{saved.closet.length}개</strong> 옷장에 담김</span><button className="button-dark" onClick={() => { setShowAdd(false); setSection('closet') }}>선택 완료 <ArrowRight size={16} /></button></div></section></div>}
 
-      {showSettings && <div className="drawer-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setShowSettings(false) }}><aside className="settings-drawer" role="dialog" aria-modal="true" aria-labelledby="settings-title"><div className="drawer-header"><div><p className="eyebrow">PREFERENCES</p><h2 id="settings-title">설정</h2></div><button className="icon-button" aria-label="설정 닫기" onClick={() => setShowSettings(false)}><X size={19} /></button></div><section className="settings-section"><h3>저장 위치</h3><p>옷장 정보와 일정은 이 브라우저에 저장돼요. 다른 기기와 공유되지 않으며, 브라우저 데이터를 지우면 옷장도 사라질 수 있어요. 참고 이미지는 IndexedDB에 저장돼요.</p><div className="settings-status"><span className="green-dot" />이 브라우저에 {saved.closet.length}개 아이템 저장 중 {saved.demoCloset ? '· 시연 데이터 포함' : ''}</div></section><section className="settings-section"><h3>위치와 날씨</h3><p>선택한 도시 또는 동의한 현재 위치 좌표를 Open-Meteo 날씨 조회에 전달합니다. 위치 좌표는 저장하지 않으며, 현재 위치 사용은 선택 사항이에요.</p><div className="settings-status"><Compass size={15} />{locationOverride ? '현재 위치를 이번 방문에서 사용 중' : '도시를 직접 선택하는 중'}</div></section><section className="settings-section"><h3>추천 방식</h3><p>외출 시간대 예보와 실제 옷장에 등록된 카테고리·보온·방수 정보를 사용합니다. 체감온도 {outingRecommendationRules.maxFeelsLikeForWarm}°C 이상, {outingRecommendationRules.maxFeelsLikeForCold}°C 이하, {outingRecommendationRules.notableTemperatureDrop}°C 이상 하락, 강수확률 {outingRecommendationRules.rainProbability}% 이상은 앱 참고 기준입니다. 미설정 정보는 추정하지 않으며 외부 AI나 이미지 인식은 사용하지 않습니다.</p></section><section className="settings-section"><details className="settings-demo-tools"><summary>시연용 데모 모드</summary><p>테스트용 날씨 조건입니다. 선택한 결과는 실제 예보가 아니며, 옷장 데이터는 변경하지 않아요.</p><div className="demo-mode-picker">{weatherModes.map((mode) => <button type="button" key={mode} aria-pressed={weatherTestMode === mode} className={weatherTestMode === mode ? 'selected' : ''} onClick={() => setWeatherTestMode(mode)}>{mode}</button>)}</div><span className="demo-selection-note">현재 선택: {weatherTestMode}</span></details></section><section className="settings-section reset-section"><h3>데이터 초기화</h3><p>현재 브라우저에 저장된 옷장, 참고 이미지와 일정 설정을 삭제합니다.</p><button className="reset-button" onClick={resetData}><RotateCcw size={16} /> 옷장 및 설정 초기화</button></section><div className="drawer-footer">로그인 없이 이용 중 · 계정 정보는 저장하지 않아요</div></aside></div>}
+      {showSettings && <div className="drawer-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setShowSettings(false) }}><aside className="settings-drawer" role="dialog" aria-modal="true" aria-labelledby="settings-title"><div className="drawer-header"><div><p className="eyebrow">PREFERENCES</p><h2 id="settings-title">설정</h2></div><button className="icon-button" aria-label="설정 닫기" onClick={() => setShowSettings(false)}><X size={19} /></button></div><section className="settings-section"><h3>저장 위치</h3><p>로그인하면 옷장·일정·참고 이미지·카테고리를 내 계정에 저장하고 다른 기기와 동기화해요. 로그인하지 않은 자료는 현재 브라우저에만 남아요. 기존 자료는 동기화 관리에서 가져올 수 있어요.</p><div className="settings-status"><span className="green-dot" />이 브라우저에 {saved.closet.length}개 아이템 저장 중 {saved.demoCloset ? '· 시연 데이터 포함' : ''}</div></section><section className="settings-section"><h3>위치와 날씨</h3><p>선택한 도시 또는 동의한 현재 위치 좌표를 Open-Meteo 날씨 조회에 전달합니다. 위치 좌표는 저장하지 않으며, 현재 위치 사용은 선택 사항이에요.</p><div className="settings-status"><Compass size={15} />{locationOverride ? '현재 위치를 이번 방문에서 사용 중' : '도시를 직접 선택하는 중'}</div></section><section className="settings-section"><h3>추천 방식</h3><p>외출 시간대 예보와 실제 옷장에 등록된 카테고리·보온·방수 정보를 사용합니다. 체감온도 {outingRecommendationRules.maxFeelsLikeForWarm}°C 이상, {outingRecommendationRules.maxFeelsLikeForCold}°C 이하, {outingRecommendationRules.notableTemperatureDrop}°C 이상 하락, 강수확률 {outingRecommendationRules.rainProbability}% 이상은 앱 참고 기준입니다. 미설정 정보는 추정하지 않으며 외부 AI나 이미지 인식은 사용하지 않습니다.</p></section><section className="settings-section"><details className="settings-demo-tools"><summary>시연용 데모 모드</summary><p>테스트용 날씨 조건입니다. 선택한 결과는 실제 예보가 아니며, 옷장 데이터는 변경하지 않아요.</p><div className="demo-mode-picker">{weatherModes.map((mode) => <button type="button" key={mode} aria-pressed={weatherTestMode === mode} className={weatherTestMode === mode ? 'selected' : ''} onClick={() => setWeatherTestMode(mode)}>{mode}</button>)}</div><span className="demo-selection-note">현재 선택: {weatherTestMode}</span></details></section><section className="settings-section reset-section"><h3>데이터 초기화</h3><p>로그인하지 않은 상태의 기기 데이터만 초기화할 수 있어요. 동기화 중에는 항목을 개별 삭제해 주세요.</p><button className="reset-button" onClick={resetData}><RotateCcw size={16} /> 옷장 및 설정 초기화</button></section><div className="drawer-footer">{user ? '내 계정으로 동기화 중' : '로그인 없이 이 기기에서 이용 중'}</div></aside></div>}
     </div>
   )
 }
@@ -600,7 +629,7 @@ function OutingResultView({
   onAdd: () => void
 }) {
   const { hourly } = result
-  const { date: outDate, departure, returnTime, purpose } = result.plan
+  const { date: outDate, purpose } = result.plan
   const analysisCloset = result.scenario === '적합한 옷 없음'
     ? []
     : result.scenario === '보온 정보 부족'
@@ -621,15 +650,13 @@ function OutingResultView({
   const minFeels = Math.min(...hourly.map((point) => point.apparentTemperature))
   const maxFeels = Math.max(...hourly.map((point) => point.apparentTemperature))
   const dayLabel = new Date(`${outDate}T12:00:00`).toLocaleDateString('ko-KR', { month: 'long', day: 'numeric', weekday: 'short' })
-  const overnight = returnTime <= departure
-  const returnDayLabel = overnight ? new Date(`${addCalendarDays(outDate, 1)}T12:00:00`).toLocaleDateString('ko-KR', { month: 'long', day: 'numeric', weekday: 'short' }) : ''
-  const datePurpose = `${dayLabel}${overnight ? ` → ${returnDayLabel}` : ''} · ${purpose}`
+  const datePurpose = dayLabel + ' · ' + purpose
   return <section className="outing-results" aria-live="polite">
-    <div className="result-heading"><div><p className="eyebrow">외출 시간 예보</p><h2>{datePurpose}</h2><p>{result.locationLabel} · {departure} 출발 · {returnTime} 귀가{overnight ? ' (다음 날)' : ''} · Asia/Seoul</p></div><div className={`forecast-badge ${result.source === 'demo' ? 'is-demo' : ''}`}>{result.source === 'demo' ? '시연용 샘플 · 실제 예보 아님' : 'Open-Meteo · 실제 시간별 예보'}</div></div>
+    <div className="result-heading"><div><p className="eyebrow">오늘 하루 예보</p><h2>{datePurpose}</h2><p>{result.locationLabel} · 오늘 하루 · Asia/Seoul</p></div><div className={`forecast-badge ${result.source === 'demo' ? 'is-demo' : ''}`}>{result.source === 'demo' ? '시연용 샘플 · 실제 예보 아님' : 'Open-Meteo · 실제 시간별 예보'}</div></div>
     {scenarioNote && <div className="scenario-note"><Sparkles size={15} /><span>{scenarioNote}</span></div>}
     {demoCloset && <div className="scenario-note closet-demo-note"><Shirt size={15} /><span>옷장에 체험용 샘플이 포함될 수 있어요. 각 옷 카드의 ‘체험용’ 표기를 확인해 주세요.</span></div>}
-    <div className="weather-summary-strip"><div><Thermometer size={17} /><span>외출 중 체감온도</span><strong>{Math.round(minFeels)}° <small>~</small> {Math.round(maxFeels)}°C</strong></div><div><CloudDrizzle size={17} /><span>시간별 강수</span><strong>{recommendation.rainy ? '비 가능성 있음' : '뚜렷한 강수 예보 없음'}</strong></div><div><span className="purpose-marker">{purpose.slice(0, 1)}</span><span>외출 목적</span><strong>{purpose}</strong></div></div>
-    <WeatherTimeline hourly={hourly} departure={departure} returnTime={returnTime} />
+    <div className="weather-summary-strip"><div><Thermometer size={17} /><span>오늘 체감온도</span><strong>{Math.round(minFeels)}° <small>~</small> {Math.round(maxFeels)}°C</strong></div><div><CloudDrizzle size={17} /><span>시간별 강수</span><strong>{recommendation.rainy ? '비 가능성 있음' : '뚜렷한 강수 예보 없음'}</strong></div><div><span className="purpose-marker">{purpose.slice(0, 1)}</span><span>외출 목적</span><strong>{purpose}</strong></div></div>
+    <WeatherTimeline hourly={hourly} />
     <p className="recommendation-rule-note">앱 참고 기준: 체감온도 {outingRecommendationRules.maxFeelsLikeForWarm}°C 이상은 가벼운 겉옷, {outingRecommendationRules.maxFeelsLikeForCold}°C 이하 또는 {outingRecommendationRules.notableTemperatureDrop}°C 이상 하락은 보온 아이템을 확인해요. 강수확률 {outingRecommendationRules.rainProbability}% 이상 또는 시간 강수량 {outingRecommendationRules.measurableRainMm}mm 이상이면 비 대비를 안내합니다. 공식 기상특보 기준은 아닙니다.</p>
     <div className="outfit-recommendation">
       <div className="recommendation-title"><div><p className="eyebrow">내 옷장에서 고르기</p><h3>{recommendation.suitable ? '이번 외출에 입어볼 조합' : '아직 조합할 옷이 부족해요'}</h3></div><span>점수 없이, 옷장 정보와 예보로 안내해요</span></div>
@@ -652,7 +679,7 @@ function ClothingCard({ item, label, selected, onSelect }: { item: ClosetItem; l
   return <article className={`recommended-item-card ${selected ? 'is-outfit-selected' : ''}`}><div className="recommended-item-art"><ItemArt category={item.category} color={item.color} compact photoUrl={closetImage(item)} sprite={displayProductSprite(item)} itemLabel={item.customCategory || item.name} /><span>{cardLabel}</span></div><div className="recommended-item-details"><strong>{item.name}</strong><small>{item.color} · {item.category}</small><small>보온 · {item.warmth || '미설정'}</small>{onSelect && <button type="button" aria-pressed={selected} onClick={onSelect}>{selected ? '선택됨' : '이 옷으로 입기'}</button>}</div></article>
 }
 
-function WeatherTimeline({ hourly, departure, returnTime }: { hourly: HourlyForecast[]; departure: string; returnTime: string }) {
+function WeatherTimeline({ hourly }: { hourly: HourlyForecast[] }) {
   const width = 720
   const height = 170
   const left = 38
@@ -680,16 +707,17 @@ function WeatherTimeline({ hourly, departure, returnTime }: { hourly: HourlyFore
         {index % 3 === 0 && index !== 0 && index !== points.length - 1 && <text x={point.x} y={height - 5} textAnchor="middle" className="chart-time-label">{point.time.slice(11, 16)}</text>}
         {(index === 0 || index === points.length - 1 || point.precipitationProbability >= 60) && <text x={point.x} y={point.y - 10} textAnchor="middle" className="chart-temp-label">{Math.round(point.temperature)}°</text>}
       </g>)}
-      <text x={left} y={height - 5} textAnchor="start" className="chart-time-label">출발 {departure}</text>
-      <text x={right} y={height - 5} textAnchor="end" className="chart-time-label">귀가 {returnTime}</text>
+      <text x={left} y={height - 5} textAnchor="start" className="chart-time-label">{hourly[0]?.time.slice(11,16)}</text>
+      <text x={right} y={height - 5} textAnchor="end" className="chart-time-label">{hourly[hourly.length - 1]?.time.slice(11,16)}</text>
     </svg></div>
     <div className="timeline-legend"><span><i className="legend-temp" />기온</span><span><i className="legend-rain" />강수 확률 40% 이상 시간대</span><small>강수 막대는 API 강수확률 표시이며, 공식 특보가 아닙니다.</small></div>
   </section>
 }
 
-function ReferenceLookCard({ reference, closet, imageUrl, onDelete }: { reference: ReferenceLook; closet: ClosetItem[]; imageUrl?: string; onDelete: () => void }) {
+function ReferenceLookCard({ reference, closet, imageUrl, categories, onCategoryChange, onDelete }: { reference: ReferenceLook; closet: ClosetItem[]; imageUrl?: string; categories: string[]; onCategoryChange: (category: string) => void; onDelete: () => void }) {
   const matches = matchReferenceGarments(reference.garments, closet)
   return <article className="reference-look-card">
+    <label className="saved-look-category">카테고리<select aria-label={`${reference.title} 카테고리 변경`} value={reference.category || ''} onChange={(event) => onCategoryChange(event.target.value)}><option value="">미분류</option>{categories.map((name) => <option key={name}>{name}</option>)}</select></label>
     <header className="reference-look-header"><div><p className="eyebrow">사용자가 직접 입력한 참고 정보</p><h3>{reference.title}</h3><span>{reference.garments.length ? `${reference.garments.length}개 항목을 입력했어요` : '의류 구성 정보 없음'}</span></div><button type="button" className="delete-button" aria-label={`${reference.title} 이미지 삭제`} onClick={onDelete}><Trash2 size={16} /></button></header>
     <div className="reference-compare">
       <section><div className="comparison-label"><span>REFERENCE IMAGE</span><strong>업로드한 이미지</strong></div><div className={`reference-uploaded-image ${imageUrl ? '' : 'image-unavailable'}`}>{imageUrl && <img src={imageUrl} alt={`${reference.title} 참고 이미지`} onError={(event) => event.currentTarget.parentElement?.classList.add('image-unavailable')} />}<div className="reference-image-missing"><Compass size={23} /><span>이미지를 불러올 수 없어요</span></div></div></section>
@@ -698,4 +726,24 @@ function ReferenceLookCard({ reference, closet, imageUrl, onDelete }: { referenc
   </article>
 }
 
-export default App
+function CloudRoot() {
+  const [user, setUser] = useState<User | undefined>()
+  const [loading, setLoading] = useState(Boolean(cloud))
+  useEffect(() => {
+    if (!cloud) return
+    let active = true
+    const accept = (next: User | undefined) => {
+      if (!active) return
+      setImageOwner(next?.id ?? null)
+      setUser(next)
+      setLoading(false)
+    }
+    const { data } = cloud.auth.onAuthStateChange((_event, session) => accept(session?.user))
+    void cloud.auth.getSession().then(({ data }) => accept(data.session?.user)).catch(() => accept(undefined))
+    return () => { active = false; data.subscription.unsubscribe() }
+  }, [])
+  if (loading) return <div className="sync-loading">로그인 정보를 확인하고 있어요…</div>
+  return <App key={user?.id ?? 'guest'} user={user} />
+}
+export default CloudRoot
+

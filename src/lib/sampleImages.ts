@@ -2,6 +2,7 @@ import topsOuterwearSheet from '../../ai-images/closet-tops-outerwear.png'
 import bottomsShoesSheet from '../../ai-images/closet-bottoms-shoes-a.png'
 import shoesAccessoriesSheet from '../../ai-images/closet-shoes-accessories.png'
 import trenchCoatImage from '../../ai-images/closet-trench-coat.png'
+import { additionalCatalogImages, additionalCatalogItems } from './additionalCatalog'
 
 export type SampleImage = { src: string; position?: string; mode: 'sprite' | 'contain' }
 
@@ -32,6 +33,7 @@ const cells: Record<string, { sheet: keyof typeof sheets; column: number; row: n
 }
 
 export const sampleGarmentIds = [
+  ...additionalCatalogItems.map((item) => item.id),
   'sample-shirt', 'sample-stripe', 'sample-knit', 'sample-sweat',
   'sample-black-pants', 'sample-denim', 'sample-wide', 'sample-cotton',
   'sample-jacket', 'sample-cardigan', 'sample-trench',
@@ -41,6 +43,7 @@ export const sampleGarmentIds = [
 
 export function getSampleImage(itemId: string): SampleImage | undefined {
   const id = itemId.replace(/^demo-/, '')
+  if (additionalCatalogImages[id]) return { src: additionalCatalogImages[id], mode: 'contain' }
   if (id === 'sample-trench') return { src: trenchCoatImage, mode: 'contain' }
   const cell = cells[id]
   if (!cell) return undefined

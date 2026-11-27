@@ -1,0 +1,7 @@
+.env*
+node_modules
+.sites-runtime
+*.test.ts
+*.test.tsx
+PROJECT_REVIEW.md
+ai-images/wardrobe-additions-prompts.json

@@ -1,3 +1,4 @@
+import { cloud, getImageOwner, imageBucket } from './cloud'
 const DATABASE_NAME = 'my-closet-images'
 const STORE_NAME = 'reference-images'
 const DATABASE_VERSION = 1
@@ -20,6 +21,12 @@ function openImageDatabase(): Promise<IDBDatabase> {
 }
 
 export async function saveReferenceImage(key: string, image: Blob): Promise<void> {
+  const owner = getImageOwner()
+  if (cloud && owner) {
+    const { error } = await cloud.storage.from(imageBucket).upload(owner + '/' + key, image, { upsert: true, contentType: image.type })
+    if (error) throw new Error('이미지 동기화에 실패했어요. 인터넷 연결을 확인하고 다시 저장해 주세요.')
+    key = owner + '/' + key
+  }
   const database = await openImageDatabase()
   await new Promise<void>((resolve, reject) => {
     const transaction = database.transaction(STORE_NAME, 'readwrite')
@@ -30,7 +37,7 @@ export async function saveReferenceImage(key: string, image: Blob): Promise<void
   }).finally(() => database.close())
 }
 
-export async function loadReferenceImage(key: string): Promise<Blob | undefined> {
+export async function loadLocalReferenceImage(key: string): Promise<Blob | undefined> {
   const database = await openImageDatabase()
   return new Promise((resolve, reject) => {
     const transaction = database.transaction(STORE_NAME, 'readonly')
@@ -42,7 +49,23 @@ export async function loadReferenceImage(key: string): Promise<Blob | undefined>
   })
 }
 
+export async function loadReferenceImage(key: string): Promise<Blob | undefined> {
+  const owner = getImageOwner()
+  if (!cloud || !owner) return loadLocalReferenceImage(key)
+  const cached = await loadLocalReferenceImage(owner + '/' + key)
+  if (cached) return cached
+  const { data, error } = await cloud.storage.from(imageBucket).download(owner + '/' + key)
+  if (error) throw new Error('저장한 이미지를 불러오지 못했어요.')
+  return data
+}
+
 export async function deleteReferenceImage(key: string): Promise<void> {
+  const owner = getImageOwner()
+  if (cloud && owner) {
+    const { error } = await cloud.storage.from(imageBucket).remove([owner + '/' + key])
+    if (error) throw new Error('이미지를 삭제하지 못했어요. 다시 시도해 주세요.')
+    key = owner + '/' + key
+  }
   const database = await openImageDatabase()
   await new Promise<void>((resolve, reject) => {
     const transaction = database.transaction(STORE_NAME, 'readwrite')
